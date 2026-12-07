@@ -1,3 +1,17 @@
+fcitx5-boshiamy (1.1.0) unstable; urgency=medium
+
+  * Add word and multi-character phrase prediction (,,p / boshiamy-prediction)
+    backed by data/phrases.txt (106,336 Traditional Chinese phrases derived
+    from libchewing tsi.csv).
+  * Add dynamic user bigram learning (user_predict.txt), sensitive/password
+    context isolation, and Simplified mode / ,,q multi-character reverse-lookup
+    integration.
+  * Add pluggable PredictionProvider / CompositePredictor architecture
+    (src/predictor.h) reserving extension points for future local lightweight
+    AI / SLM backends.
+
+ -- Chia-Lin Kao (AceLan) <acelan@acelan.idv.tw>  Mon, 07 Dec 2026 15:17:09 +0800
+
 fcitx5-boshiamy (1.0.0) unstable; urgency=medium
 
   * Initial release of standalone fcitx5-boshiamy engine with Speed Mode

@@ -12,6 +12,12 @@
 
 ## 功能特色
 
+- **聯想字／多字詞預測與動態學習（`,,p`）**：
+  - 每次輸出中文字詞後，會根據新酷音詞庫淬取的繁體詞頻表（`data/phrases.txt`，約 106,336 筆詞條）即時預測下一個可能輸入的單字與剩餘多字詞（例如「輸」→ `入`、`出`、`入法`）。
+  - 可直接按數字鍵 `1`–`9`（或 `0`）選取聯想字並連鎖更新下一輪預測；若繼續按字根鍵（`a-z` 等）則自動收起聯想窗並無縫進入下一個字的拆碼；按 `Esc` 關閉或按 `空白鍵` / `Enter` / 方向鍵則會收起預測並正常傳遞按鍵。
+  - 內建個人動態 bigram 學習（儲存於 `~/.local/share/fcitx5/boshiamy/user_predict.txt`），越打越貼合個人用語習慣（於密碼或敏感輸入欄位會自動停用預測與紀錄）。
+  - 支援輸入 `,,p` + `空白鍵` 或透過 Fcitx5 狀態列按鈕（`boshiamy-prediction`）快速開關。
+  - 底層採用可擴充的 `PredictionProvider` / `CompositePredictor` 架構（[src/predictor.h](src/predictor.h)），預留未來接入本地輕量 AI / 小型語言模型（如 ONNX Runtime 或 `llama.cpp`）的空間。
 - **快打模式（`,,sp`）與嚴格快打模式**：
   - 輸入 `,,sp` + `空白鍵`（或透過 Fcitx5 狀態列按鈕 `boshiamy-speed-mode`）開關快打模式。
   - 若未使用最短碼出字（例如「對」打了 `faa` 而非 `a`），出字後會在提示列提醒最短碼（`💡「對」最短碼: a`）。
@@ -43,6 +49,7 @@
 | `` ` `` + 字碼 | 同音字查詢模式 | 按 `` `` `` 或 `` ` `` + `空白鍵` 可輸入 `` ` `` |
 | 字首 + `?` / `*` | 萬用碼查字（`?` = 1 碼，`*` = 0～多碼） | 例如 `f?a`、`a*q` |
 | `,,sp` | 開關快打模式 | 亦可從 Fcitx5 狀態列選單切換 |
+| `,,p` | 開關聯想字預測 | 亦可從 Fcitx5 狀態列選單切換 |
 | `,,c` | 切換為簡體中文輸出 | 按數字鍵 `2` 仍可選取 `《` |
 | `,,t` | 切換為繁體中文輸出 | 恢復預設繁體中文輸出 |
 | `,,q` | 反查上一字的所有嘸蝦米拆碼 | 依首選碼／碼長排序顯示 |
@@ -56,6 +63,7 @@
 
 - `SpeedMode`（預設 `False`）：快打模式，未用最短碼時顯示提示
 - `StrictSpeedMode`（預設 `False`）：嚴格快打模式，強制必須打最短碼才能出字
+- `Prediction`（預設 `True`）：出字後顯示聯想字／剩餘多字詞預測（`,,p`）
 - `SimplifiedMode`（預設 `False`）：簡體中文輸出模式（`,,c` / `,,t`）
 - `ExactMatch`（預設 `False`）：僅顯示完全符合的候選字，不做字首補全
 - `ShowHomophoneCode`（預設 `True`）：同音字候選旁顯示 `[最短碼]`
@@ -86,7 +94,7 @@ ctest --test-dir build --output-on-failure
 
 ```bash
 dpkg-buildpackage -us -uc -b
-sudo apt-get install -y ../fcitx5-boshiamy_1.0.0_amd64.deb
+sudo apt-get install -y ../fcitx5-boshiamy_1.1.0_amd64.deb
 ```
 
 安裝完成後重新啟動 Fcitx5（執行 `fcitx5 -r` 或重新登入），於輸入法設定中加入 **嘸蝦米（Boshiamy）** 即可使用。
@@ -96,5 +104,5 @@ sudo apt-get install -y ../fcitx5-boshiamy_1.0.0_amd64.deb
 - 引擎程式碼與打包設定：`LGPL-2.1-or-later`
 - `data/boshiamy.txt`：公有領域（public domain），取自 [fcitx5-table-extra](https://github.com/fcitx/fcitx5-table-extra) 的 `tables/boshiamy.txt`（未修改）
 - `icons/`：`GPL-3.0-or-later`，取自 fcitx5-table-extra
-- `data/chewing_word.csv`：`LGPL-2.1-or-later`（libchewing Core Team）
+- `data/chewing_word.csv`、`data/phrases.txt`：`LGPL-2.1-or-later`（libchewing Core Team）
 - `data/t2s.txt`：`Apache-2.0`，由 [OpenCC](https://github.com/BYVoid/OpenCC) `tw2s` 產生

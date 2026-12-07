@@ -564,6 +564,177 @@ void testLookupLimit(Instance *instance) {
     });
 }
 
+void testWordPrediction(Instance *instance) {
+    instance->eventDispatcher().schedule([instance]() {
+        auto *boshiamy = instance->addonManager().addon("boshiamy", true);
+        FCITX_ASSERT(boshiamy);
+        RawConfig resetConfig;
+        resetConfig.setValueByPath("SpeedMode", "False");
+        resetConfig.setValueByPath("StrictSpeedMode", "False");
+        resetConfig.setValueByPath("SimplifiedMode", "False");
+        resetConfig.setValueByPath("Prediction", "True");
+        boshiamy->setConfig(resetConfig);
+
+        auto *testfrontend = instance->addonManager().addon("testfrontend");
+        auto uuid =
+            testfrontend->call<ITestFrontend::createInputContext>("testapp");
+        auto *ic = instance->inputContextManager().findByUUID(uuid);
+        FCITX_ASSERT(testfrontend->call<ITestFrontend::sendKeyEvent>(
+            uuid, Key("Control+space"), false));
+        FCITX_ASSERT(instance->inputMethod(ic) == "boshiamy");
+
+        // 1. Typing ix + Space ("我") populates predictions and digit 1 chains
+        sendKeyStrings(testfrontend, uuid, {"i", "x"});
+        testfrontend->call<ITestFrontend::pushCommitExpectation>("我");
+        FCITX_ASSERT(testfrontend->call<ITestFrontend::sendKeyEvent>(
+            uuid, Key("space"), false));
+        auto predList = ic->inputPanel().candidateList();
+        FCITX_ASSERT(predList && !predList->empty());
+        FCITX_ASSERT(predList->candidate(0).text().toString() == "們");
+
+        testfrontend->call<ITestFrontend::pushCommitExpectation>("們");
+        FCITX_ASSERT(testfrontend->call<ITestFrontend::sendKeyEvent>(
+            uuid, Key("1"), false));
+        auto chainList = ic->inputPanel().candidateList();
+        FCITX_ASSERT(chainList && !chainList->empty());
+        FCITX_ASSERT(chainList->candidate(0).text().toString() == "的");
+
+        // 2. Escape dismisses predictions
+        FCITX_ASSERT(testfrontend->call<ITestFrontend::sendKeyEvent>(
+            uuid, Key(FcitxKey_Escape), false));
+        FCITX_ASSERT(!ic->inputPanel().candidateList() ||
+                     ic->inputPanel().candidateList()->empty());
+
+        // 3. Multi-character remainder prediction ("輸" -> "入法") + ,,q
+        sendKeyStrings(testfrontend, uuid, {"c", "a", "i"});
+        testfrontend->call<ITestFrontend::pushCommitExpectation>("輸");
+        FCITX_ASSERT(testfrontend->call<ITestFrontend::sendKeyEvent>(
+            uuid, Key("space"), false));
+        auto shuPreds = ic->inputPanel().candidateList();
+        FCITX_ASSERT(shuPreds && shuPreds->size() >= 3);
+        FCITX_ASSERT(shuPreds->candidate(2).text().toString() == "入法");
+        testfrontend->call<ITestFrontend::pushCommitExpectation>("入法");
+        FCITX_ASSERT(testfrontend->call<ITestFrontend::sendKeyEvent>(
+            uuid, Key("3"), false));
+
+        // ,,q after multi-char prediction falls back to per-char shortest codes
+        sendKeyStrings(testfrontend, uuid, {"comma", "comma", "q"});
+        FCITX_ASSERT(testfrontend->call<ITestFrontend::sendKeyEvent>(
+            uuid, Key("space"), false));
+        const std::string multiRev = ic->inputPanel().auxUp().toString();
+        FCITX_ASSERT(multiRev.find("「入法」拆碼:") != std::string::npos);
+        FCITX_ASSERT(multiRev.find("入(") != std::string::npos);
+
+        // 4. Space while predictions are visible passes through & clears
+        sendKeyStrings(testfrontend, uuid, {"i", "x"});
+        testfrontend->call<ITestFrontend::pushCommitExpectation>("我");
+        FCITX_ASSERT(testfrontend->call<ITestFrontend::sendKeyEvent>(
+            uuid, Key("space"), false));
+        FCITX_ASSERT(ic->inputPanel().candidateList() &&
+                     !ic->inputPanel().candidateList()->empty());
+        FCITX_ASSERT(!testfrontend->call<ITestFrontend::sendKeyEvent>(
+            uuid, Key("space"), false));
+        FCITX_ASSERT(!ic->inputPanel().candidateList() ||
+                     ic->inputPanel().candidateList()->empty());
+
+        // 5. Normal code entry while predictions are visible cancels predictions
+        sendKeyStrings(testfrontend, uuid, {"i", "x"});
+        testfrontend->call<ITestFrontend::pushCommitExpectation>("我");
+        FCITX_ASSERT(testfrontend->call<ITestFrontend::sendKeyEvent>(
+            uuid, Key("space"), false));
+        FCITX_ASSERT(testfrontend->call<ITestFrontend::sendKeyEvent>(
+            uuid, Key("a"), false));
+        FCITX_ASSERT(ic->inputPanel().preedit().toString() == "a");
+        testfrontend->call<ITestFrontend::pushCommitExpectation>("對");
+        FCITX_ASSERT(testfrontend->call<ITestFrontend::sendKeyEvent>(
+            uuid, Key("space"), false));
+
+        // 6. Dynamic user bigram learning: repeat "我" -> "鑫" twice
+        for (int i = 0; i < 2; ++i) {
+            sendKeyStrings(testfrontend, uuid, {"i", "x"});
+            testfrontend->call<ITestFrontend::pushCommitExpectation>("我");
+            FCITX_ASSERT(testfrontend->call<ITestFrontend::sendKeyEvent>(
+                uuid, Key("space"), false));
+            sendKeyStrings(testfrontend, uuid, {"a", "a", "a"});
+            testfrontend->call<ITestFrontend::pushCommitExpectation>("鑫");
+            FCITX_ASSERT(testfrontend->call<ITestFrontend::sendKeyEvent>(
+                uuid, Key("space"), false));
+        }
+        sendKeyStrings(testfrontend, uuid, {"i", "x"});
+        testfrontend->call<ITestFrontend::pushCommitExpectation>("我");
+        FCITX_ASSERT(testfrontend->call<ITestFrontend::sendKeyEvent>(
+            uuid, Key("space"), false));
+        auto learnedList = ic->inputPanel().candidateList();
+        FCITX_ASSERT(learnedList && !learnedList->empty());
+        FCITX_ASSERT(learnedList->candidate(0).text().toString() == "鑫");
+        FCITX_ASSERT(testfrontend->call<ITestFrontend::sendKeyEvent>(
+            uuid, Key(FcitxKey_Escape), false));
+
+        // 7. Simplified mode converts prediction candidates (對 -> 对 predicts 于)
+        sendKeyStrings(testfrontend, uuid, {"comma", "comma", "c"});
+        FCITX_ASSERT(testfrontend->call<ITestFrontend::sendKeyEvent>(
+            uuid, Key("space"), false));
+        FCITX_ASSERT(testfrontend->call<ITestFrontend::sendKeyEvent>(
+            uuid, Key("a"), false));
+        testfrontend->call<ITestFrontend::pushCommitExpectation>("对");
+        FCITX_ASSERT(testfrontend->call<ITestFrontend::sendKeyEvent>(
+            uuid, Key("space"), false));
+        auto simpPreds = ic->inputPanel().candidateList();
+        FCITX_ASSERT(simpPreds && !simpPreds->empty());
+        bool foundSimpYu = false;
+        bool foundTradYu = false;
+        for (int i = 0; i < simpPreds->size(); ++i) {
+            const std::string text = simpPreds->candidate(i).text().toString();
+            if (text == "于") {
+                foundSimpYu = true;
+            } else if (text == "於") {
+                foundTradYu = true;
+            }
+        }
+        FCITX_ASSERT(foundSimpYu && !foundTradYu);
+        sendKeyStrings(testfrontend, uuid, {"comma", "comma", "t"});
+        FCITX_ASSERT(testfrontend->call<ITestFrontend::sendKeyEvent>(
+            uuid, Key("space"), false));
+
+        // 8. Sensitive context never shows or learns predictions
+        auto uuidSens =
+            testfrontend->call<ITestFrontend::createInputContext>("sensApp");
+        auto *icSens = instance->inputContextManager().findByUUID(uuidSens);
+        icSens->setCapabilityFlags(CapabilityFlags{CapabilityFlag::Sensitive});
+        FCITX_ASSERT(testfrontend->call<ITestFrontend::sendKeyEvent>(
+            uuidSens, Key("Control+space"), false));
+        sendKeyStrings(testfrontend, uuidSens, {"i", "x"});
+        testfrontend->call<ITestFrontend::pushCommitExpectation>("我");
+        FCITX_ASSERT(testfrontend->call<ITestFrontend::sendKeyEvent>(
+            uuidSens, Key("space"), false));
+        FCITX_ASSERT(!icSens->inputPanel().candidateList() ||
+                     icSens->inputPanel().candidateList()->empty());
+        testfrontend->call<ITestFrontend::destroyInputContext>(uuidSens);
+
+        // 9. ,,p toggles predictions off and back on
+        sendKeyStrings(testfrontend, uuid, {"comma", "comma", "p"});
+        FCITX_ASSERT(testfrontend->call<ITestFrontend::sendKeyEvent>(
+            uuid, Key("space"), false));
+        FCITX_ASSERT(ic->inputPanel().auxUp().toString().find(
+                         "聯想字預測：關閉") != std::string::npos);
+
+        sendKeyStrings(testfrontend, uuid, {"i", "x"});
+        testfrontend->call<ITestFrontend::pushCommitExpectation>("我");
+        FCITX_ASSERT(testfrontend->call<ITestFrontend::sendKeyEvent>(
+            uuid, Key("space"), false));
+        FCITX_ASSERT(!ic->inputPanel().candidateList() ||
+                     ic->inputPanel().candidateList()->empty());
+
+        sendKeyStrings(testfrontend, uuid, {"comma", "comma", "p"});
+        FCITX_ASSERT(testfrontend->call<ITestFrontend::sendKeyEvent>(
+            uuid, Key("space"), false));
+        FCITX_ASSERT(ic->inputPanel().auxUp().toString().find(
+                         "聯想字預測：開啟") != std::string::npos);
+
+        testfrontend->call<ITestFrontend::destroyInputContext>(uuid);
+    });
+}
+
 } // namespace
 
 int main() {
@@ -586,6 +757,7 @@ int main() {
     testCustomDictionaryAndHelp(&instance);
     testPasswordAndPerContextHistory(&instance);
     testLookupLimit(&instance);
+    testWordPrediction(&instance);
 
     instance.eventDispatcher().schedule([&instance]() { instance.exit(); });
     return instance.exec();

@@ -1,5 +1,6 @@
 add_library(boshiamy_dict STATIC
     dict.cpp
+    predictor.cpp
 )
 set_target_properties(boshiamy_dict PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(boshiamy_dict PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")

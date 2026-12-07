@@ -20,7 +20,7 @@ Copyright: fcitx5-table-extra developers
 License: GPL-3.0-or-later
 Comment: Copied unmodified from fcitx5-table-extra.
 
-Files: data/chewing_word.csv
+Files: data/chewing_word.csv data/phrases.txt
 Copyright: 2025 libchewing Core Team
 License: LGPL-2.1-or-later
 

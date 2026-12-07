@@ -7,6 +7,7 @@
 #define _FCITX5_BOSHIAMY_ENGINE_H_
 
 #include "dict.h"
+#include "predictor.h"
 #include <cstddef>
 #include <cstdint>
 #include <fcitx-config/configuration.h>
@@ -26,7 +27,9 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <unordered_map>
+#include <vector>
 
 namespace fcitx {
 
@@ -37,6 +40,8 @@ FCITX_CONFIGURATION(
     Option<bool> strictSpeedMode{
         this, "StrictSpeedMode",
         _("Strict Speed Mode (Block non-shortest code)"), false};
+    Option<bool> prediction{this, "Prediction", _("Word Prediction (,,p)"),
+                            true};
     Option<bool> simplifiedMode{
         this, "SimplifiedMode",
         _("Simplified Chinese Output Mode (,,c / ,,t)"), false};
@@ -71,6 +76,7 @@ public:
     void updateUI();
 
     void clearBuffer() { buffer_.clear(); }
+    void clearPrediction(bool clearContext = false);
     const std::string &lastCommittedWord() const { return lastCommittedWord_; }
     void showHint(const std::string &hint, uint64_t durationUsec = 3000000);
     void clearHint();
@@ -78,20 +84,25 @@ public:
     void executeCommand(const std::string &cmd);
     void commitCandidate(const std::string &word, const std::string &origWord,
                          const std::string &typedCode, bool isLookup);
+    void commitPrediction(const std::string &word, const std::string &origWord);
 
 private:
     bool handleCandidateNavigation(KeyEvent &event);
     bool handleSpecialKeys(KeyEvent &event);
     bool handleInputCharacter(KeyEvent &event);
     bool isSensitiveContext() const;
+    void refreshPredictions();
+    void appendToRecentContext(std::string_view text);
 
     InputContext *ic_;
     BoshiamyEngine *engine_;
     std::string buffer_;
     std::string lastHint_;
+    std::string recentContext_;
+    std::vector<PredictionCandidate> predictions_;
     std::unique_ptr<EventSourceTime> hintTimer_;
-    // Kept per input context so ,,q never reveals text typed in another
-    // application.
+    // Kept per input context so ,,q and prediction never leak across
+    // applications or sensitive contexts.
     std::string lastCommittedWord_;
     std::string lastCommittedOrigWord_;
 };
@@ -124,8 +135,15 @@ public:
     void save() override;
 
     void toggleSpeedMode(InputContext *ic);
+    void togglePrediction(InputContext *ic);
     void setSimplifiedMode(bool simplified, InputContext *ic);
     void reloadCustomDictionary(InputContext *ic);
+
+    void registerPredictionProvider(std::unique_ptr<PredictionProvider> provider);
+    std::vector<PredictionCandidate>
+    predict(const PredictionContext &ctx) const;
+    void learnPrediction(const std::string &prevRecent,
+                         std::string_view committed);
 
     void recordCommit(const std::string &origWord, const std::string &typedCode,
                       bool isLookup);
@@ -136,15 +154,19 @@ public:
 
 private:
     void loadDictionary();
+    void loadPredictions();
     std::filesystem::path resolveCustomPath() const;
     void ensureCustomFileExists(const std::filesystem::path &path) const;
     void updateSpeedModeAction(InputContext *ic);
+    void updatePredictionAction(InputContext *ic);
 
     Instance *instance_;
     BoshiamyConfig config_;
     BoshiamyDictionary dict_;
+    CompositePredictor predictor_;
     FactoryFor<BoshiamyState> factory_;
     SimpleAction speedModeAction_;
+    SimpleAction predictionAction_;
 
     size_t totalCommits_ = 0;
     size_t shortestHitCount_ = 0;

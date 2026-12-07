@@ -12,11 +12,15 @@ add_custom_target(copy-data ALL
         "${PROJECT_SOURCE_DIR}/data/chewing_word.csv"
         "${CMAKE_CURRENT_BINARY_DIR}/boshiamy/chewing_word.csv"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${PROJECT_SOURCE_DIR}/data/phrases.txt"
+        "${CMAKE_CURRENT_BINARY_DIR}/boshiamy/phrases.txt"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${PROJECT_SOURCE_DIR}/data/t2s.txt"
         "${CMAKE_CURRENT_BINARY_DIR}/boshiamy/t2s.txt"
     DEPENDS
         "${PROJECT_SOURCE_DIR}/data/boshiamy.txt"
         "${PROJECT_SOURCE_DIR}/data/chewing_word.csv"
+        "${PROJECT_SOURCE_DIR}/data/phrases.txt"
         "${PROJECT_SOURCE_DIR}/data/t2s.txt")
 
 add_executable(testboshiamy testboshiamy.cpp)

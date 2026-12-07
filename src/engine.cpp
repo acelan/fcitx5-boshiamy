@@ -9,7 +9,6 @@
 #include <cstdio>
 #include <ctime>
 #include <fcitx-utils/capabilityflags.h>
-#include <fcitx-utils/flags.h>
 #include <fcitx-utils/event.h>
 #include <fcitx-utils/log.h>
 #include <fcitx-utils/standardpaths.h>
@@ -20,6 +19,7 @@
 #include <fcitx/inputmethodentry.h>
 #include <fcitx/inputpanel.h>
 #include <fcitx/statusarea.h>
+#include <fcitx/surroundingtext.h>
 #include <fcitx/text.h>
 #include <fcitx/userinterface.h>
 #include <fcitx/userinterfacemanager.h>
@@ -36,33 +36,56 @@ namespace {
 FCITX_DEFINE_LOG_CATEGORY(boshiamyLog, "boshiamy");
 
 constexpr std::string_view kHelpMessage =
-    "📖 指令: ,,sp 快打 | ,,c 簡體 | ,,t 繁體 | ,,q 反查 | ,,st 統計 | "
-    ",,r 重載詞庫 | `同音 | *?萬用碼";
+    "📖 指令: ,,sp 快打 | ,,p 聯想字 | ,,c 簡體 | ,,t 繁體 | ,,q 反查 | "
+    ",,st 統計 | ,,r 重載詞庫 | `同音 | *?萬用碼";
+
+enum class CandidateKind : uint8_t {
+    Normal,
+    Lookup,
+    Command,
+    Prediction,
+};
 
 bool isCommand(std::string_view buf) {
-    return buf == ",,sp" || buf == ",,c" || buf == ",,t" || buf == ",,q" ||
-           buf == ",,st" || buf == ",,r" || buf == ",,h" || buf == ",,?";
+    return buf == ",,sp" || buf == ",,p" || buf == ",,c" || buf == ",,t" ||
+           buf == ",,q" || buf == ",,st" || buf == ",,r" || buf == ",,h" ||
+           buf == ",,?";
+}
+
+bool isArrowKey(const Key &key) {
+    return key.check(FcitxKey_Up) || key.check(FcitxKey_KP_Up) ||
+           key.check(FcitxKey_Down) || key.check(FcitxKey_KP_Down) ||
+           key.check(FcitxKey_Left) || key.check(FcitxKey_KP_Left) ||
+           key.check(FcitxKey_Right) || key.check(FcitxKey_KP_Right);
 }
 
 class BoshiamyCandidateWord final : public CandidateWord {
 public:
     BoshiamyCandidateWord(BoshiamyState *state, Text text, Text comment,
                           std::string word, std::string origWord,
-                          std::string typedCode, bool isLookup, bool isCommand)
+                          std::string typedCode, CandidateKind kind)
         : CandidateWord(std::move(text)), state_(state),
           word_(std::move(word)), origWord_(std::move(origWord)),
-          typedCode_(std::move(typedCode)), isLookup_(isLookup),
-          isCommand_(isCommand) {
+          typedCode_(std::move(typedCode)), kind_(kind) {
         if (!comment.empty()) {
             setComment(std::move(comment));
         }
     }
 
     void select(InputContext * /*inputContext*/) const override {
-        if (isCommand_) {
+        switch (kind_) {
+        case CandidateKind::Command:
             state_->executeCommand(typedCode_);
-        } else {
-            state_->commitCandidate(word_, origWord_, typedCode_, isLookup_);
+            break;
+        case CandidateKind::Prediction:
+            state_->commitPrediction(word_, origWord_);
+            break;
+        case CandidateKind::Lookup:
+            state_->commitCandidate(word_, origWord_, typedCode_, true);
+            break;
+        case CandidateKind::Normal:
+            state_->commitCandidate(word_, origWord_, typedCode_, false);
+            break;
         }
     }
 
@@ -71,8 +94,7 @@ private:
     std::string word_;
     std::string origWord_;
     std::string typedCode_;
-    bool isLookup_;
-    bool isCommand_;
+    CandidateKind kind_;
 };
 
 const KeyList &digitSelectionKeys() {
@@ -84,6 +106,51 @@ const KeyList &digitSelectionKeys() {
 
 BoshiamyState::BoshiamyState(InputContext *ic, BoshiamyEngine *engine)
     : ic_(ic), engine_(engine) {}
+
+bool BoshiamyState::isSensitiveContext() const {
+    return ic_->capabilityFlags().testAny(
+        CapabilityFlags{CapabilityFlag::Password, CapabilityFlag::Sensitive});
+}
+
+void BoshiamyState::clearPrediction(bool clearContext) {
+    predictions_.clear();
+    if (clearContext) {
+        recentContext_.clear();
+    }
+}
+
+void BoshiamyState::appendToRecentContext(std::string_view text) {
+    recentContext_ += text;
+    recentContext_ = PredictionProvider::utf8TailChars(recentContext_, 16);
+}
+
+void BoshiamyState::refreshPredictions() {
+    predictions_.clear();
+    if (isSensitiveContext() || !*engine_->config().prediction ||
+        recentContext_.empty()) {
+        return;
+    }
+
+    PredictionContext ctx;
+    ctx.recentText = recentContext_;
+    ctx.maxCandidates = 27;
+
+    if (ic_->capabilityFlags().test(CapabilityFlag::SurroundingText) &&
+        ic_->surroundingText().isValid()) {
+        const auto &surText = ic_->surroundingText().text();
+        const unsigned int cursorChar = ic_->surroundingText().cursor();
+        if (cursorChar > 0 && !surText.empty()) {
+            auto chars = PredictionProvider::splitUtf8Chars(surText);
+            const size_t limit = std::min<size_t>(cursorChar, chars.size());
+            const size_t start = limit > 32 ? limit - 32 : 0;
+            for (size_t i = start; i < limit; ++i) {
+                ctx.surroundingBefore += chars[i];
+            }
+        }
+    }
+
+    predictions_ = engine_->predict(ctx);
+}
 
 void BoshiamyState::showHint(const std::string &hint, uint64_t durationUsec) {
     lastHint_ = hint;
@@ -99,11 +166,6 @@ void BoshiamyState::showHint(const std::string &hint, uint64_t durationUsec) {
         });
 }
 
-bool BoshiamyState::isSensitiveContext() const {
-    return ic_->capabilityFlags().testAny(
-        CapabilityFlags{CapabilityFlag::Password, CapabilityFlag::Sensitive});
-}
-
 void BoshiamyState::clearHint() {
     lastHint_.clear();
     hintTimer_.reset();
@@ -111,6 +173,7 @@ void BoshiamyState::clearHint() {
 
 void BoshiamyState::reset() {
     buffer_.clear();
+    clearPrediction(true);
     clearHint();
     ic_->inputPanel().reset();
     ic_->updatePreedit();
@@ -120,12 +183,15 @@ void BoshiamyState::reset() {
 void BoshiamyState::executeCommand(const std::string &cmd) {
     if (cmd == ",,sp") {
         engine_->toggleSpeedMode(ic_);
+    } else if (cmd == ",,p") {
+        engine_->togglePrediction(ic_);
     } else if (cmd == ",,c") {
         engine_->setSimplifiedMode(true, ic_);
     } else if (cmd == ",,t") {
         engine_->setSimplifiedMode(false, ic_);
     } else if (cmd == ",,q") {
         buffer_.clear();
+        clearPrediction(false);
         const std::string &orig = lastCommittedOrigWord_;
         const std::string &disp = lastCommittedWord_;
         if (orig.empty()) {
@@ -134,6 +200,19 @@ void BoshiamyState::executeCommand(const std::string &cmd) {
             std::string codes = engine_->dict().formatAllCodes(orig);
             if (codes.empty() && disp != orig) {
                 codes = engine_->dict().formatAllCodes(disp);
+            }
+            if (codes.empty()) {
+                auto chars = PredictionProvider::splitUtf8Chars(orig);
+                if (chars.size() > 1) {
+                    for (size_t i = 0; i < chars.size(); ++i) {
+                        if (i > 0) {
+                            codes += " / ";
+                        }
+                        const std::string c =
+                            engine_->dict().formatShortestCodes(chars[i]);
+                        codes += chars[i] + "(" + (c.empty() ? "?" : c) + ")";
+                    }
+                }
             }
             if (codes.empty()) {
                 showHint("🔍 「" + disp + "」查無拆碼", 4000000);
@@ -147,12 +226,14 @@ void BoshiamyState::executeCommand(const std::string &cmd) {
         updateUI();
     } else if (cmd == ",,st") {
         buffer_.clear();
+        clearPrediction(false);
         showHint(engine_->formatStats(), 5000000);
         updateUI();
     } else if (cmd == ",,r") {
         engine_->reloadCustomDictionary(ic_);
     } else if (cmd == ",,h" || cmd == ",,?") {
         buffer_.clear();
+        clearPrediction(false);
         showHint(std::string(kHelpMessage), 6000000);
         updateUI();
     }
@@ -173,6 +254,7 @@ void BoshiamyState::commitCandidate(const std::string &word,
                 engine_->dict().formatShortestCodes(checkWord);
             if (*config.strictSpeedMode) {
                 buffer_.clear();
+                clearPrediction(false);
                 showHint("⛔「" + word + "」請打最短碼: " + formatted);
                 updateUI();
                 return;
@@ -197,6 +279,34 @@ void BoshiamyState::commitCandidate(const std::string &word,
         lastCommittedWord_ = word;
         lastCommittedOrigWord_ = checkWord;
         engine_->recordCommit(checkWord, typedCode, isLookup);
+        if (PredictionProvider::isPredictableText(checkWord)) {
+            engine_->learnPrediction(recentContext_, checkWord);
+            appendToRecentContext(checkWord);
+            refreshPredictions();
+        } else {
+            clearPrediction(true);
+        }
+    } else {
+        clearPrediction(true);
+    }
+
+    buffer_.clear();
+    updateUI();
+}
+
+void BoshiamyState::commitPrediction(const std::string &word,
+                                     const std::string &origWord) {
+    const std::string &checkWord = origWord.empty() ? word : origWord;
+    clearHint();
+    ic_->commitString(word);
+    if (!isSensitiveContext()) {
+        lastCommittedWord_ = word;
+        lastCommittedOrigWord_ = checkWord;
+        engine_->learnPrediction(recentContext_, checkWord);
+        appendToRecentContext(checkWord);
+        refreshPredictions();
+    } else {
+        clearPrediction(true);
     }
     buffer_.clear();
     updateUI();
@@ -210,69 +320,86 @@ bool BoshiamyState::handleCandidateNavigation(KeyEvent &event) {
 
     const int idx = event.key().digitSelection();
     if (idx >= 0) {
-        event.filterAndAccept();
         if (idx < candidateList->size()) {
+            event.filterAndAccept();
             candidateList->candidate(idx).select(ic_);
+            return true;
         }
-        return true;
+        if (!buffer_.empty()) {
+            event.filterAndAccept();
+            return true;
+        }
+        // In prediction mode, out-of-range digits dismiss predictions and fall
+        // through to the application as normal digits.
+        clearPrediction(true);
+        updateUI();
+        return false;
     }
 
     const auto &config = engine_->config();
-    if (event.key().checkKeyList(*config.prevPage)) {
+    const bool composing = !buffer_.empty();
+    auto *pageable = candidateList->toPageable();
+
+    // Never hijack Up/Down cursor navigation while buffer_ is empty in
+    // prediction mode; only page on explicit paging keys when a target page
+    // actually exists.
+    if (event.key().checkKeyList(*config.prevPage) &&
+        (composing ||
+         (!isArrowKey(event.key()) && pageable && pageable->hasPrev()))) {
         event.filterAndAccept();
-        if (auto *pageable = candidateList->toPageable();
-            pageable && pageable->hasPrev()) {
+        if (pageable && pageable->hasPrev()) {
             pageable->prev();
             ic_->updateUserInterface(UserInterfaceComponent::InputPanel);
         }
         return true;
     }
 
-    if (event.key().checkKeyList(*config.nextPage)) {
+    if (event.key().checkKeyList(*config.nextPage) &&
+        (composing ||
+         (!isArrowKey(event.key()) && pageable && pageable->hasNext()))) {
         event.filterAndAccept();
-        if (auto *pageable = candidateList->toPageable();
-            pageable && pageable->hasNext()) {
+        if (pageable && pageable->hasNext()) {
             pageable->next();
             ic_->updateUserInterface(UserInterfaceComponent::InputPanel);
         }
         return true;
     }
 
-    // After paging beyond page 1, v/r/s/f directly pick candidates 2..5 of the
-    // visible page so selection matches official Boshiamy muscle memory even
-    // where baked-in table suffixes don't exist.
-    if (!event.key().hasModifier()) {
-        if (auto *pageable = candidateList->toPageable();
-            pageable && pageable->currentPage() > 0) {
-            const uint32_t chr = Key::keySymToUnicode(event.key().sym());
-            if (chr >= 'a' && chr <= 'z') {
-                const int vrsfIdx = BoshiamyDictionary::vrsfSelectionIndex(
-                    static_cast<char>(chr));
-                if (vrsfIdx >= 0) {
-                    event.filterAndAccept();
-                    if (vrsfIdx < candidateList->size()) {
-                        candidateList->candidate(vrsfIdx).select(ic_);
-                    }
-                    return true;
+    // After paging beyond page 1 while composing, v/r/s/f directly pick
+    // candidates 2..5 of the visible page. In prediction mode, v/r/s/f always
+    // start a normal Boshiamy code.
+    if (composing && !event.key().hasModifier() && pageable &&
+        pageable->currentPage() > 0) {
+        const uint32_t chr = Key::keySymToUnicode(event.key().sym());
+        if (chr >= 'a' && chr <= 'z') {
+            const int vrsfIdx = BoshiamyDictionary::vrsfSelectionIndex(
+                static_cast<char>(chr));
+            if (vrsfIdx >= 0) {
+                event.filterAndAccept();
+                if (vrsfIdx < candidateList->size()) {
+                    candidateList->candidate(vrsfIdx).select(ic_);
                 }
+                return true;
             }
         }
     }
 
-    if (auto *movable = candidateList->toCursorMovable()) {
-        if (event.key().check(FcitxKey_Left) ||
-            event.key().check(FcitxKey_KP_Left)) {
-            movable->prevCandidate();
-            ic_->updateUserInterface(UserInterfaceComponent::InputPanel);
-            event.filterAndAccept();
-            return true;
-        }
-        if (event.key().check(FcitxKey_Right) ||
-            event.key().check(FcitxKey_KP_Right)) {
-            movable->nextCandidate();
-            ic_->updateUserInterface(UserInterfaceComponent::InputPanel);
-            event.filterAndAccept();
-            return true;
+    if (composing) {
+        if (auto *movable = candidateList->toCursorMovable()) {
+            if (event.key().check(FcitxKey_Left) ||
+                event.key().check(FcitxKey_KP_Left)) {
+                movable->prevCandidate();
+                ic_->updateUserInterface(UserInterfaceComponent::InputPanel);
+                event.filterAndAccept();
+                return true;
+            }
+            if (event.key().check(FcitxKey_Right) ||
+                event.key().check(FcitxKey_KP_Right)) {
+                movable->nextCandidate();
+                ic_->updateUserInterface(UserInterfaceComponent::InputPanel);
+                event.filterAndAccept();
+                return true;
+            }
         }
     }
 
@@ -281,6 +408,13 @@ bool BoshiamyState::handleCandidateNavigation(KeyEvent &event) {
 
 bool BoshiamyState::handleSpecialKeys(KeyEvent &event) {
     if (buffer_.empty()) {
+        if (!predictions_.empty() && event.key().check(FcitxKey_Escape)) {
+            clearPrediction(true);
+            clearHint();
+            updateUI();
+            event.filterAndAccept();
+            return true;
+        }
         return false;
     }
 
@@ -319,6 +453,7 @@ bool BoshiamyState::handleSpecialKeys(KeyEvent &event) {
 
         if (buffer_ == "`") {
             clearHint();
+            clearPrediction(true);
             ic_->commitString("`");
             buffer_.clear();
             updateUI();
@@ -336,6 +471,7 @@ bool BoshiamyState::handleSpecialKeys(KeyEvent &event) {
         event.filterAndAccept();
         // Enter always commits the raw buffer; commands run only on Space.
         clearHint();
+        clearPrediction(true);
         ic_->commitString(buffer_);
         buffer_.clear();
         updateUI();
@@ -360,6 +496,7 @@ bool BoshiamyState::handleInputCharacter(KeyEvent &event) {
 
     if (buffer_.empty()) {
         if (chr == '`' || BoshiamyDictionary::isInputCode(chr)) {
+            clearPrediction(false);
             buffer_.push_back(static_cast<char>(chr));
             updateUI();
             event.filterAndAccept();
@@ -371,6 +508,7 @@ bool BoshiamyState::handleInputCharacter(KeyEvent &event) {
     if (buffer_[0] == '`') {
         if (chr == '`' && buffer_.size() == 1) {
             clearHint();
+            clearPrediction(true);
             ic_->commitString("`");
             buffer_.clear();
             updateUI();
@@ -448,8 +586,15 @@ void BoshiamyState::keyEvent(KeyEvent &event) {
         return;
     }
 
-    if (!buffer_.empty() &&
-        !event.key().states().testAny(
+    if (buffer_.empty()) {
+        if (!predictions_.empty()) {
+            clearPrediction(true);
+            updateUI();
+        }
+        return;
+    }
+
+    if (!event.key().states().testAny(
             KeyStates{KeyState::Ctrl, KeyState::Alt, KeyState::Super})) {
         if (Key::keySymToUnicode(event.key().sym())) {
             if (isCommand(buffer_)) {
@@ -465,6 +610,7 @@ void BoshiamyState::keyEvent(KeyEvent &event) {
                 }
             } else {
                 clearHint();
+                clearPrediction(true);
                 ic_->commitString(buffer_);
                 buffer_.clear();
                 updateUI();
@@ -502,7 +648,8 @@ void BoshiamyState::updateUI() {
     std::unordered_set<std::string> seenDisplayWords;
     auto appendDictCandidate = [&](std::unique_ptr<CommonCandidateList> &list,
                                    const std::string &origWord, Text comment,
-                                   const std::string &typedCode, bool isLookup) {
+                                   const std::string &typedCode,
+                                   CandidateKind kind) {
         std::string displayWord =
             simplify ? engine_->dict().toSimplified(origWord) : origWord;
         if (!seenDisplayWords.insert(displayWord).second) {
@@ -513,7 +660,7 @@ void BoshiamyState::updateUI() {
         }
         list->append<BoshiamyCandidateWord>(
             this, Text(displayWord), std::move(comment), std::move(displayWord),
-            origWord, typedCode, isLookup, /*isCommand=*/false);
+            origWord, typedCode, kind);
     };
 
     std::unique_ptr<CommonCandidateList> candidateList;
@@ -522,7 +669,7 @@ void BoshiamyState::updateUI() {
         auto exactMatches = engine_->dict().lookup(code, /*exactMatch=*/true);
         for (const auto &cand : exactMatches) {
             appendDictCandidate(candidateList, cand.word, Text{},
-                                std::string(code), /*isLookup=*/false);
+                                std::string(code), CandidateKind::Normal);
         }
     };
 
@@ -532,37 +679,45 @@ void BoshiamyState::updateUI() {
         candidateList->append<BoshiamyCandidateWord>(
             this, Text("[切換快打模式]"),
             Text(*config.speedMode ? "目前：開啟" : "目前：關閉"), "", "",
-            ",,sp", false, true);
+            ",,sp", CandidateKind::Command);
+    } else if (buffer_ == ",,p") {
+        inputPanel.setAuxUp(Text("🔮 按空白鍵切換聯想字預測"));
+        candidateList = createCandidateList();
+        candidateList->append<BoshiamyCandidateWord>(
+            this, Text("[切換聯想字預測]"),
+            Text(*config.prediction ? "目前：開啟" : "目前：關閉"), "", "",
+            ",,p", CandidateKind::Command);
     } else if (buffer_ == ",,c") {
         inputPanel.setAuxUp(Text("🀄 按空白鍵切換為簡體中文輸出"));
         candidateList = createCandidateList();
         candidateList->append<BoshiamyCandidateWord>(
             this, Text("[切換簡體模式]"),
-            Text(simplify ? "目前：簡體" : "目前：繁體"), "", "", ",,c", false,
-            true);
+            Text(simplify ? "目前：簡體" : "目前：繁體"), "", "", ",,c",
+            CandidateKind::Command);
         appendExactDictMatches(buffer_);
     } else if (buffer_ == ",,t") {
         inputPanel.setAuxUp(Text("🀄 按空白鍵切換為繁體中文輸出"));
         candidateList = createCandidateList();
         candidateList->append<BoshiamyCandidateWord>(
             this, Text("[切換繁體模式]"),
-            Text(simplify ? "目前：簡體" : "目前：繁體"), "", "", ",,t", false,
-            true);
+            Text(simplify ? "目前：簡體" : "目前：繁體"), "", "", ",,t",
+            CandidateKind::Command);
     } else if (buffer_ == ",,q") {
         inputPanel.setAuxUp(Text("🔍 按空白鍵反查上一字拆碼"));
         candidateList = createCandidateList();
-        const std::string &lastWord = lastCommittedWord_;
         candidateList->append<BoshiamyCandidateWord>(
             this, Text("[反查拆碼]"),
-            Text(lastWord.empty() ? "尚無紀錄" : ("上一字：" + lastWord)), "",
-            "", ",,q", false, true);
+            Text(lastCommittedWord_.empty()
+                     ? "尚無紀錄"
+                     : ("上一字：" + lastCommittedWord_)),
+            "", "", ",,q", CandidateKind::Command);
     } else if (buffer_ == ",,st") {
         inputPanel.setAuxUp(Text("📊 按空白鍵顯示快打統計"));
         candidateList = createCandidateList();
         candidateList->append<BoshiamyCandidateWord>(
             this, Text("[快打統計]"),
             Text("字數：" + std::to_string(engine_->totalCommits())), "", "",
-            ",,st", false, true);
+            ",,st", CandidateKind::Command);
     } else if (buffer_ == ",,r") {
         inputPanel.setAuxUp(Text("🔄 按空白鍵重新載入自訂詞庫"));
         candidateList = createCandidateList();
@@ -570,7 +725,7 @@ void BoshiamyState::updateUI() {
             this, Text("[重載自訂詞庫]"),
             Text("目前：" + std::to_string(engine_->dict().customEntryCount()) +
                  " 筆"),
-            "", "", ",,r", false, true);
+            "", "", ",,r", CandidateKind::Command);
         appendExactDictMatches(buffer_);
     } else if (buffer_ == ",,h" || buffer_ == ",,?") {
         inputPanel.setAuxUp(Text(std::string(kHelpMessage)));
@@ -612,7 +767,7 @@ void BoshiamyState::updateUI() {
                 comment.append("[" + entry.shortestCode + "]");
             }
             appendDictCandidate(candidateList, entry.word, std::move(comment),
-                                codeStr, /*isLookup=*/true);
+                                codeStr, CandidateKind::Lookup);
         }
     } else if (BoshiamyDictionary::hasWildcard(buffer_)) {
         auto matches = engine_->dict().lookupWildcard(buffer_);
@@ -629,7 +784,7 @@ void BoshiamyState::updateUI() {
                 label += "]";
                 appendDictCandidate(candidateList, entry.word,
                                     Text(std::move(label)), buffer_,
-                                    /*isLookup=*/true);
+                                    CandidateKind::Lookup);
             }
         }
     } else {
@@ -641,7 +796,12 @@ void BoshiamyState::updateUI() {
                 engine_->dict().lookup(buffer_, *config.exactMatch);
             for (const auto &cand : candidates) {
                 appendDictCandidate(candidateList, cand.word, Text{}, buffer_,
-                                    /*isLookup=*/false);
+                                    CandidateKind::Normal);
+            }
+        } else if (!predictions_.empty()) {
+            for (const auto &pred : predictions_) {
+                appendDictCandidate(candidateList, pred.text, Text{}, "",
+                                    CandidateKind::Prediction);
             }
         }
     }
@@ -659,6 +819,7 @@ BoshiamyEngine::BoshiamyEngine(Instance *instance)
     : instance_(instance),
       factory_([this](InputContext &ic) { return new BoshiamyState(&ic, this); }) {
     loadDictionary();
+    loadPredictions();
     reloadConfig();
 
     instance_->inputContextManager().registerProperty("boshiamyState",
@@ -671,9 +832,17 @@ BoshiamyEngine::BoshiamyEngine(Instance *instance)
     instance_->userInterfaceManager().registerAction("boshiamy-speed-mode",
                                                      &speedModeAction_);
     updateSpeedModeAction(nullptr);
+
+    predictionAction_.setCheckable(true);
+    predictionAction_.setLongText(_("Toggle Boshiamy Word Prediction (,,p)"));
+    predictionAction_.connect<SimpleAction::Activated>(
+        [this](InputContext *ic) { togglePrediction(ic); });
+    instance_->userInterfaceManager().registerAction("boshiamy-prediction",
+                                                     &predictionAction_);
+    updatePredictionAction(nullptr);
 }
 
-BoshiamyEngine::~BoshiamyEngine() = default;
+BoshiamyEngine::~BoshiamyEngine() { predictor_.save(); }
 
 std::filesystem::path BoshiamyEngine::resolveCustomPath() const {
     auto userExisting = StandardPaths::global().locate(
@@ -716,8 +885,7 @@ void BoshiamyEngine::ensureCustomFileExists(
             << "# 格式：字碼 詞組（以空白或 Tab 分隔，# 開頭為註解）\n"
             << "# 編輯後於輸入法中輸入 ,,r 即可重新載入\n"
             << "# 範例：\n"
-            << "# 字碼最長 5 碼（可再加 v/r/s/f 選字），限 a-z , . ' [ ]\n"
-            << "# mail user@example.com\n";
+            << "# mymail user@example.com\n";
     }
 }
 
@@ -738,6 +906,53 @@ void BoshiamyEngine::loadDictionary() {
     }
 }
 
+void BoshiamyEngine::loadPredictions() {
+    auto lexicon = std::make_unique<LexiconPredictor>();
+    auto phrasesPath = StandardPaths::global().locate(
+        StandardPathsType::PkgData, "boshiamy/phrases.txt");
+    if (phrasesPath.empty() || !lexicon->loadPhrases(phrasesPath)) {
+        FCITX_LOGC(boshiamyLog, Warn)
+            << "Failed to load boshiamy prediction phrases from "
+            << phrasesPath;
+    }
+
+    if (!StandardPaths::global().skipUserPath()) {
+        const auto &userDir = StandardPaths::global().userDirectory(
+            StandardPathsType::PkgData);
+        if (!userDir.empty()) {
+            lexicon->loadUserHistory(userDir / "boshiamy/user_predict.txt");
+        }
+    } else {
+        auto testHistory = StandardPaths::global().locate(
+            StandardPathsType::PkgData, "boshiamy/user_predict.txt");
+        if (!testHistory.empty()) {
+            lexicon->loadUserHistory(testHistory);
+        }
+    }
+
+    predictor_.addProvider(std::move(lexicon));
+}
+
+void BoshiamyEngine::registerPredictionProvider(
+    std::unique_ptr<PredictionProvider> provider) {
+    predictor_.addProvider(std::move(provider));
+}
+
+std::vector<PredictionCandidate>
+BoshiamyEngine::predict(const PredictionContext &ctx) const {
+    return predictor_.predict(ctx);
+}
+
+void BoshiamyEngine::learnPrediction(const std::string &prevRecent,
+                                     std::string_view committed) {
+    if (prevRecent.empty() || committed.empty()) {
+        return;
+    }
+    PredictionContext prevCtx;
+    prevCtx.recentText = prevRecent;
+    predictor_.learn(prevCtx, committed);
+}
+
 void BoshiamyEngine::activate(const InputMethodEntry &entry,
                               InputContextEvent &event) {
     FCITX_UNUSED(entry);
@@ -752,6 +967,9 @@ void BoshiamyEngine::activate(const InputMethodEntry &entry,
     updateSpeedModeAction(inputContext);
     inputContext->statusArea().addAction(StatusGroup::InputMethod,
                                          &speedModeAction_);
+    updatePredictionAction(inputContext);
+    inputContext->statusArea().addAction(StatusGroup::InputMethod,
+                                         &predictionAction_);
 }
 
 void BoshiamyEngine::deactivate(const InputMethodEntry &entry,
@@ -799,15 +1017,18 @@ void BoshiamyEngine::setConfig(const RawConfig &config) {
     config_.load(config, true);
     save();
     updateSpeedModeAction(nullptr);
+    updatePredictionAction(nullptr);
 }
 
 void BoshiamyEngine::reloadConfig() {
     readAsIni(config_, StandardPathsType::PkgConfig, "conf/boshiamy.conf");
     updateSpeedModeAction(nullptr);
+    updatePredictionAction(nullptr);
 }
 
 void BoshiamyEngine::save() {
     safeSaveAsIni(config_, StandardPathsType::PkgConfig, "conf/boshiamy.conf");
+    predictor_.save();
 }
 
 void BoshiamyEngine::toggleSpeedMode(InputContext *ic) {
@@ -817,8 +1038,24 @@ void BoshiamyEngine::toggleSpeedMode(InputContext *ic) {
     if (ic) {
         auto *state = ic->propertyFor(&factory_);
         state->clearBuffer();
+        state->clearPrediction(false);
         state->showHint(*config_.speedMode ? "⚡ 快打模式：開啟"
                                            : "⚡ 快打模式：關閉");
+        state->updateUI();
+        ic->updateUserInterface(UserInterfaceComponent::StatusArea);
+    }
+}
+
+void BoshiamyEngine::togglePrediction(InputContext *ic) {
+    config_.prediction.setValue(!(*config_.prediction));
+    save();
+    updatePredictionAction(ic);
+    if (ic) {
+        auto *state = ic->propertyFor(&factory_);
+        state->clearBuffer();
+        state->clearPrediction(true);
+        state->showHint(*config_.prediction ? "🔮 聯想字預測：開啟"
+                                            : "🔮 聯想字預測：關閉");
         state->updateUI();
         ic->updateUserInterface(UserInterfaceComponent::StatusArea);
     }
@@ -830,6 +1067,7 @@ void BoshiamyEngine::setSimplifiedMode(bool simplified, InputContext *ic) {
     if (ic) {
         auto *state = ic->propertyFor(&factory_);
         state->clearBuffer();
+        state->clearPrediction(false);
         state->showHint(simplified ? "🀄 輸出模式：簡體中文"
                                    : "🀄 輸出模式：繁體中文");
         state->updateUI();
@@ -844,6 +1082,7 @@ void BoshiamyEngine::reloadCustomDictionary(InputContext *ic) {
     if (ic) {
         auto *state = ic->propertyFor(&factory_);
         state->clearBuffer();
+        state->clearPrediction(false);
         if (loaded) {
             state->showHint("🔄 已重載自訂詞庫（" +
                                 std::to_string(dict_.customEntryCount()) +
@@ -925,6 +1164,17 @@ void BoshiamyEngine::updateSpeedModeAction(InputContext *ic) {
                                 : "fcitx-remind-inactive");
     if (ic) {
         speedModeAction_.update(ic);
+    }
+}
+
+void BoshiamyEngine::updatePredictionAction(InputContext *ic) {
+    const bool on = *config_.prediction;
+    predictionAction_.setChecked(on);
+    predictionAction_.setShortText(on ? _("聯想字：開") : _("聯想字：關"));
+    predictionAction_.setIcon(on ? "fcitx-remind-active"
+                                 : "fcitx-remind-inactive");
+    if (ic) {
+        predictionAction_.update(ic);
     }
 }
 

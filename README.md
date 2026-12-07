@@ -12,6 +12,12 @@ Traditional table-based Fcitx5 Boshiamy (`fcitx5-table-boshiamy`) cannot impleme
 
 ## Features
 
+- **Word & Multi-Character Prediction (`,,p`) with Dynamic Learning**:
+  - After committing a Chinese character or phrase, predicts likely next characters and remaining multi-character words (e.g., `輸` → `入`, `出`, `入法`) from `data/phrases.txt` (~106,336 Traditional Chinese phrases derived from libchewing `tsi.csv`).
+  - Press `1`–`9` (or `0`) directly to commit the predicted item and chain subsequent predictions; typing any Boshiamy code (`a-z`, etc.) seamlessly dismisses predictions and starts composing, while `Esc` / `Space` / `Enter` / arrows pass through or dismiss cleanly.
+  - Dynamically learns your personal character/phrase transitions (`~/.local/share/fcitx5/boshiamy/user_predict.txt`), ranking frequent personal pairs ahead of static frequencies (disabled in password/sensitive contexts).
+  - Toggle on/off via `,,p` + `Space` or the Fcitx5 status bar action (`boshiamy-prediction`).
+  - Built around a pluggable `PredictionProvider` / `CompositePredictor` interface (`src/predictor.h`) so local lightweight AI / SLM backends (e.g., ONNX Runtime or `llama.cpp`) can be added cleanly in the future.
 - **Speed Mode (`,,sp`) & Strict Speed Mode**:
   - Toggle with `,,sp` + `Space` (or via the Fcitx5 status bar action `boshiamy-speed-mode`).
   - When committing a character with a non-shortest code (e.g., `faa` instead of `a` for `對`), displays its shortest direct code (`💡「對」最短碼: a`).
@@ -42,6 +48,7 @@ Traditional table-based Fcitx5 Boshiamy (`fcitx5-table-boshiamy`) cannot impleme
 | `` ` `` + *code* | Dynamic homophone lookup | `` `` `` or `` ` `` + `Space` outputs `` ` `` |
 | *prefix* + `?` / `*` | Wildcard code lookup (`?` = 1 char, `*` = 0+ chars) | e.g., `f?a`, `a*q` |
 | `,,sp` | Toggle Speed Mode | Also available in the Fcitx5 status menu |
+| `,,p` | Toggle Word Prediction | Also available in the Fcitx5 status menu |
 | `,,c` | Switch to Simplified Chinese output | Candidate `2` still selects `《` |
 | `,,t` | Switch to Traditional Chinese output | Restores Traditional Chinese output |
 | `,,q` | Reverse-lookup codes for last committed character | Lists shortest & full codes |
@@ -55,6 +62,7 @@ Settings are stored in `~/.config/fcitx5/conf/boshiamy.conf` (and editable via t
 
 - `SpeedMode` (`False`): Show shortest-code hint after committing a non-shortest code
 - `StrictSpeedMode` (`False`): Block committing characters typed with non-shortest codes
+- `Prediction` (`True`): Show next-character and multi-character phrase predictions after committing Chinese text (`,,p`)
 - `SimplifiedMode` (`False`): Convert output to Simplified Chinese (`,,c` / `,,t`)
 - `ExactMatch` (`False`): Show exact code matches only without prefix completion
 - `ShowHomophoneCode` (`True`): Show `[shortest_code]` comments in homophone candidates
@@ -85,7 +93,7 @@ ctest --test-dir build --output-on-failure
 
 ```bash
 dpkg-buildpackage -us -uc -b
-sudo apt-get install -y ../fcitx5-boshiamy_1.0.0_amd64.deb
+sudo apt-get install -y ../fcitx5-boshiamy_1.1.0_amd64.deb
 ```
 
 Restart Fcitx5 (`fcitx5 -r`) after installation and add **Boshiamy (嘸蝦米)** in Fcitx5 configuration.
@@ -95,5 +103,5 @@ Restart Fcitx5 (`fcitx5 -r`) after installation and add **Boshiamy (嘸蝦米)**
 - Engine source code & packaging: `LGPL-2.1-or-later`
 - `data/boshiamy.txt`: public domain, derived from [fcitx5-table-extra](https://github.com/fcitx/fcitx5-table-extra) `tables/boshiamy.txt` (unmodified)
 - `icons/`: `GPL-3.0-or-later`, copied from fcitx5-table-extra
-- `data/chewing_word.csv`: `LGPL-2.1-or-later` (libchewing Core Team)
+- `data/chewing_word.csv` & `data/phrases.txt`: `LGPL-2.1-or-later` (libchewing Core Team)
 - `data/t2s.txt`: `Apache-2.0`, generated from [OpenCC](https://github.com/BYVoid/OpenCC) `tw2s`
